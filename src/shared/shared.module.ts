@@ -10,6 +10,7 @@ import { AccessTokenGuard } from './guards/access-token.guard.ts';
 import { SharedUserRepository } from './repositories/shared-user.repo.js';
 import { EmailService } from './services/email.service.js';
 import { SharedRoleRepository } from './repositories/shared-role.repo.js';
+import { SharedOrganizationRepository } from './repositories/shared-organization.repo.ts';
 import { TransactionContext } from './infrastructure/database/transaction/transaction-context.ts';
 import { TransactionService } from './services/transaction.service.ts';
 import { OBJECT_STORAGE_PROVIDER } from './infrastructure/storage/object-storage.interface.ts';
@@ -31,6 +32,7 @@ const sharedServices = [
   EmailService,
   SharedUserRepository,
   SharedRoleRepository,
+  SharedOrganizationRepository,
   KeyService,
 ];
 

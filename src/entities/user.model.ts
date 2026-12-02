@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { Base } from './base.model.ts';
 
 export const User = Base.extend({
+  organizationId: z.uuid(),
   username: z.string().min(1).max(100),
   email: z.email(),
   // Null for accounts created through a social provider: they never set one.

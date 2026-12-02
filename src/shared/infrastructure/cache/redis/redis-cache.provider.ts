@@ -3,6 +3,20 @@ import { createClient, RedisClientType } from 'redis';
 import { CacheKeyNotFoundError } from '../cache.error.ts';
 import { CacheExpiration, CacheProvider } from '../cache.interface.ts';
 
+/**
+ * INCR and EXPIRE must run as one operation. Issued separately, a process dying between
+ * them leaves a key with no expiry — and since the TTL is only set when the value is 1, no
+ * later increment ever repairs it: that email or IP is locked out of password reset
+ * forever.
+ */
+const INCREMENT_WITH_EXPIRY_SCRIPT = `
+local value = redis.call("incr", KEYS[1])
+if value == 1 and tonumber(ARGV[1]) > 0 then
+  redis.call("expire", KEYS[1], ARGV[1])
+end
+return value
+`;
+
 const RELEASE_LOCK_SCRIPT = `
 if redis.call("get", KEYS[1]) == ARGV[1] then
   return redis.call("del", KEYS[1])
@@ -46,6 +60,19 @@ export class RedisCacheProvider implements CacheProvider {
 
   async onModuleDestroy() {
     await this.Disconnect();
+  }
+
+  async IncrementWithExpiry(prefixKey: string, key: string, ttl: CacheExpiration) {
+    const fullKey = this.buildKey(prefixKey, key);
+
+    // TTL only on the first increment: refreshing it on every call would extend the window
+    // forever, so a steady attacker would never fall out of it.
+    const value = await this.client.eval(INCREMENT_WITH_EXPIRY_SCRIPT, {
+      keys: [fullKey],
+      arguments: [String(ttl)],
+    });
+
+    return Number(value);
   }
 
   async SetState(prefixKey: string, key: string, value: string, expiration = 0) {

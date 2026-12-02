@@ -11,15 +11,18 @@ import { TransformInterceptor } from './shared/interceptors/transform.intercepto
 import CustomZodValidationPipe from './shared/pipes/custom-zod-validation.pipe.js';
 import { SharedModule } from './shared/shared.module.js';
 import { ConfigModule } from '@nestjs/config';
+import { AuthModule } from './routes/auth/auth.module.ts';
+import { UserModule } from './routes/user/user.module.ts';
 
 @Module({
-  // Feature modules go here. The base ships with none on purpose:
-  // SharedModule carries the infrastructure every feature builds on.
   imports: [
     SharedModule,
     ConfigModule.forRoot({
       isGlobal: true,
     }),
+    // Feature 001 — invite-only authentication.
+    AuthModule,
+    UserModule,
   ],
   controllers: [AppController],
   providers: [

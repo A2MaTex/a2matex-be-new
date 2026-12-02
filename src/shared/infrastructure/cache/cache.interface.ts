@@ -51,4 +51,14 @@ export interface CacheProvider {
   AcquireLock(prefixKey: string, key: string, ttl: CacheExpiration): Promise<string | null>;
 
   ReleaseLock(prefixKey: string, key: string, owner: string): Promise<boolean>;
+
+  /**
+   * Increments a counter and returns the new value, setting the window's time to live on
+   * the first increment.
+   *
+   * For rate limiting the increment must be atomic: two concurrent read-then-write
+   * requests would both see the old value and both pass. Exposed on the interface rather
+   * than reaching for `GetClient()`, following the precedent set by `AcquireLock`.
+   */
+  IncrementWithExpiry(prefixKey: string, key: string, ttl: CacheExpiration): Promise<number>;
 }

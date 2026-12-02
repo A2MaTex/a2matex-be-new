@@ -260,6 +260,58 @@ async function syncPermissions(
   }
 }
 
+/**
+ * Routes every signed-in role must reach: not admin powers, but the things a user does to
+ * their own account.
+ *
+ * This list has to be explicit. `syncAdminPermissions` only grants ADMIN, so without it a
+ * TESTER can sign in but can neither log out nor change their password — the guard 403s
+ * because their role has no permission row matching the route.
+ *
+ * Public routes (`@IsPublic()`) do not belong here: the guard lets them through before the
+ * permission check, so their rows are never consulted.
+ */
+const SELF_SERVICE_ROUTES = [
+  { method: HTTPMethod.POST, path: 'auth/logout' },
+  { method: HTTPMethod.PUT, path: 'auth/password' },
+] as const;
+
+async function syncSelfServicePermissions(prisma: PrismaService, roleName: string) {
+  const role = await prisma.role.findFirst({
+    where: { name: roleName, deletedAt: null },
+    select: { id: true },
+  });
+  if (!role) {
+    console.warn(`Role ${roleName} not found, skipped self-service permissions`);
+    return;
+  }
+
+  const permissions = await prisma.permission.findMany({
+    where: {
+      deletedAt: null,
+      scope: null,
+      OR: SELF_SERVICE_ROUTES.map((route) => ({
+        method: route.method,
+        path: normalizePath(route.path),
+      })),
+    },
+    select: { id: true },
+  });
+
+  if (permissions.length !== SELF_SERVICE_ROUTES.length) {
+    throw new Error(
+      `Expected ${SELF_SERVICE_ROUTES.length} self-service permissions, found ${permissions.length}. ` +
+        'A route was renamed or removed; update SELF_SERVICE_ROUTES.',
+    );
+  }
+
+  const result = await prisma.rolePermission.createMany({
+    data: permissions.map((permission) => ({ roleId: role.id, permissionId: permission.id })),
+    skipDuplicates: true,
+  });
+  console.log(`Assigned self-service permissions to ${roleName} role:`, result.count);
+}
+
 async function syncAdminPermissions(prisma: PrismaService, adminRoleId: string) {
   const permissions = await prisma.permission.findMany({
     where: {
@@ -337,6 +389,7 @@ async function bootstrap() {
 
     await syncPermissions(prisma, routes, auditUserId);
     await syncAdminPermissions(prisma, adminRoleId);
+    await syncSelfServicePermissions(prisma, RoleName.Tester);
     await clearRolePermissionCache();
   } finally {
     await prisma.$disconnect();

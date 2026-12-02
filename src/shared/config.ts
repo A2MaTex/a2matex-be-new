@@ -72,6 +72,49 @@ const configSchema = z
     // a bad CRON_* value must stop the cron process only, never the API sharing this schema.
     CRON_PORT: z.string().default('3001'),
     CRON_SHUTDOWN_GRACE_SECONDS: z.coerce.number().int().nonnegative().default(30),
+
+    // Bootstrap organization, used by `npm run seed:roles`.
+    ORGANIZATION_NAME: z.string().default('A2MaTeX'),
+    ORGANIZATION_SLUG: z
+      .string()
+      .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/)
+      .default('a2matex'),
+
+    // Social login. When unset, that door answers "not configured" rather than 500.
+    GOOGLE_CLIENT_ID: z.string().optional().transform(emptyToUndefined),
+    GOOGLE_CLIENT_SECRET: z.string().optional().transform(emptyToUndefined),
+    GITHUB_CLIENT_ID: z.string().optional().transform(emptyToUndefined),
+    GITHUB_CLIENT_SECRET: z.string().optional().transform(emptyToUndefined),
+    // Matched exactly, never by prefix: a prefix match accepts any path under the same
+    // origin.
+    OAUTH_REDIRECT_URI_ALLOWLIST: z
+      .string()
+      .default('')
+      .transform((value) =>
+        value
+          .split(',')
+          .map((item) => item.trim())
+          .filter(Boolean),
+      ),
+    // Node's fetch has no default timeout; without this a hung connection pins the
+    // request until the socket dies.
+    OAUTH_HTTP_TIMEOUT_MS: z.coerce.number().int().positive().default(10000),
+
+    // A 6-digit OTP has only 1,000,000 combinations; without a cap the forgot-password
+    // flow is a back door into every account.
+    OTP_MAX_FAILED_ATTEMPTS: z.coerce.number().int().positive().default(5),
+    // Progressive delay on failed logins — a delay, never a lockout.
+    LOGIN_THROTTLE_WINDOW_SECONDS: z.coerce.number().int().positive().default(900),
+    LOGIN_THROTTLE_FREE_ATTEMPTS: z.coerce.number().int().positive().default(5),
+    LOGIN_THROTTLE_MAX_DELAY_MS: z.coerce.number().int().nonnegative().default(2000),
+    // Caps OTP requests so the flow cannot be used to spam someone else's mailbox.
+    OTP_REQUEST_WINDOW_SECONDS: z.coerce.number().int().positive().default(3600),
+    // Per-email: stops flooding one person's mailbox.
+    OTP_REQUEST_MAX_PER_EMAIL: z.coerce.number().int().positive().default(5),
+    // Per-IP must be much higher. A whole office shares one address, so matching the
+    // per-email threshold would block the second colleague who asks for a code — the trap
+    // FR-057a warns about, applied to the OTP flow.
+    OTP_REQUEST_MAX_PER_IP: z.coerce.number().int().positive().default(50),
   })
   .superRefine((cfg, ctx) => {
     const hasAccessKey = cfg.OBJECT_STORAGE_ACCESS_KEY_ID !== undefined;
@@ -115,6 +158,39 @@ const configSchema = z
         code: 'custom',
         path: ['KAFKA_SASL_MECHANISM'],
         message: 'KAFKA_SASL_MECHANISM is required when Kafka SASL credentials are configured',
+      });
+    }
+
+    // Client id and secret must be declared together. Half a pair is a misconfiguration,
+    // and the app refuses to start rather than failing when someone clicks sign in.
+    const hasGoogleId = cfg.GOOGLE_CLIENT_ID !== undefined;
+    const hasGoogleSecret = cfg.GOOGLE_CLIENT_SECRET !== undefined;
+    if (hasGoogleId !== hasGoogleSecret) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [hasGoogleId ? 'GOOGLE_CLIENT_SECRET' : 'GOOGLE_CLIENT_ID'],
+        message: 'GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be configured together',
+      });
+    }
+
+    const hasGithubId = cfg.GITHUB_CLIENT_ID !== undefined;
+    const hasGithubSecret = cfg.GITHUB_CLIENT_SECRET !== undefined;
+    if (hasGithubId !== hasGithubSecret) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [hasGithubId ? 'GITHUB_CLIENT_SECRET' : 'GITHUB_CLIENT_ID'],
+        message: 'GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET must be configured together',
+      });
+    }
+
+    // A configured provider with an empty redirect allowlist rejects every sign-in — a
+    // silent failure, so it is caught here.
+    if ((hasGoogleId || hasGithubId) && cfg.OAUTH_REDIRECT_URI_ALLOWLIST.length === 0) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['OAUTH_REDIRECT_URI_ALLOWLIST'],
+        message:
+          'OAUTH_REDIRECT_URI_ALLOWLIST is required when a social login provider is configured',
       });
     }
 
