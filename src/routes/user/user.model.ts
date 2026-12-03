@@ -24,6 +24,9 @@ export const CreateUserInput = z
   })
   .strict();
 
+/** Only the new account's id: the admin already knows everything else they sent. */
+export const CreateUserOutput = z.object({ id: z.uuid() });
+
 export const UserIdParam = z.object({ userId: z.uuid() }).strict();
 
 export const GetUserListInput = PaginationQuerySchema.extend({
@@ -77,6 +80,7 @@ export const ResetUserPasswordInput = z
   .strict();
 
 export type CreateUserInputType = z.infer<typeof CreateUserInput>;
+export type CreateUserOutputType = z.infer<typeof CreateUserOutput>;
 export type UserIdParamType = z.infer<typeof UserIdParam>;
 export type GetUserListInputType = z.infer<typeof GetUserListInput>;
 export type GetUserListOutputType = z.infer<typeof GetUserListOutput>;

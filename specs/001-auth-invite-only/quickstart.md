@@ -140,6 +140,10 @@ Hai phép thử này chứng minh phần "dựng sẵn cho nhiều tổ chức" 
 
 ## Chạy kiểm thử tự động
 
+> **Lưu ý (2026-12-03)**: bộ kiểm thử đầu-cuối mô tả trong mục này **không còn trong repo** —
+> chủ repo quyết định không đưa tệp test lên. Các kịch bản kiểm chứng ở những mục trên vẫn
+> làm tay được; phần tự động hoá thì không. Xem đầu `tasks.md`.
+
 Repo có sẵn hai cấu hình: kiểm thử đơn vị (tệp `*.spec.ts`) và kiểm thử đầu-cuối (tệp
 `*.e2e-spec.ts`), chạy bằng hai lệnh npm riêng.
 

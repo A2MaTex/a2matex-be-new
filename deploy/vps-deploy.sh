@@ -9,7 +9,7 @@
 #
 set -euo pipefail
 
-APP_DIR="${APP_DIR:-/opt/a2matex}"
+APP_DIR="${APP_DIR:-/opt/a2matex-be-new}"
 COMPOSE_FILE="${APP_DIR}/deploy/docker-compose.prod.yaml"
 ENV_FILE="${APP_DIR}/.env.production"
 DEPLOY_ENV_FILE="${APP_DIR}/.env.deploy"
@@ -69,38 +69,42 @@ if ! compose run --rm migrate < /dev/null; then
   exit 1
 fi
 
-# Bring up the broker on its own first: this only adds a container, it never
-# replaces one that is serving. Then provision topics as a one-off job. A failure
-# in either step stops the deploy while the whole previous stack is still running -
-# the same protection `run --rm migrate` above gives the database.
-log "Starting Kafka broker"
-if ! compose up -d kafka; then
-  echo "Kafka broker failed to start. The previous stack is still running; nothing was replaced." >&2
-  printf 'IMAGE_REPO=%s\nIMAGE_TAG=%s\n' "$PREVIOUS_REPO" "$PREVIOUS_TAG" > "$DEPLOY_ENV_FILE"
-  docker logout ghcr.io >/dev/null 2>&1 || true
-  exit 1
-fi
-
-log "Provisioning Kafka topics"
-if ! compose run --rm kafka-init < /dev/null; then
-  echo "Kafka topic provisioning failed. The previous stack is still running; nothing was replaced." >&2
-  printf 'IMAGE_REPO=%s\nIMAGE_TAG=%s\n' "$PREVIOUS_REPO" "$PREVIOUS_TAG" > "$DEPLOY_ENV_FILE"
-  docker logout ghcr.io >/dev/null 2>&1 || true
-  exit 1
-fi
-
 log "Starting stack"
 compose up -d --remove-orphans
 
 docker logout ghcr.io >/dev/null 2>&1 || true
 
-# All long-running processes come from the same image and must be healthy before
-# the deploy counts as done. They share one deadline.
-# Kafka goes first so a broker problem surfaces immediately instead of after the
-# other three have each burned through the shared deadline.
-log "Waiting for Kafka, the API, cron, and consumer services to report healthy"
+# Permission rows are derived from the declared routes, so they go stale the moment
+# a route is added. Leaving this to a human means that one day it gets skipped, and
+# the symptom - every route denying everyone, including the admin - reads like a
+# broken authorisation rule rather than a missed deploy step.
+#
+# It has to be called BY NAME. `seed-permissions` sits behind profiles: ['seed'], so
+# the `up -d` above does not start it: adding it to the service list would look like
+# automation and change nothing.
+#
+# On a database that has only just been migrated there is no admin role yet, so the
+# job reports that and exits 0 (see src/seed/create-permissions.ts). The first deploy
+# is expected to skip; the operator runs it once by hand after seeding roles.
+#
+# A failure here must not fail a deploy whose new version is already serving.
+log "Syncing route permissions"
+if ! compose --profile seed run --rm seed-permissions < /dev/null; then
+  echo "WARNING: permission sync failed. The new version is already serving, so the" >&2
+  echo "deploy is not rolled back - but routes added in this release will deny every" >&2
+  echo "caller until 'npm run seed:permissions' is run by hand." >&2
+fi
+
+# The API is the only long-running process built from this image: the cron and
+# consumer processes were removed with the queue (specs/002-gcp-vm-deploy).
+#
+# This list must stay in step with container_name in the compose file. A name left
+# here after its service is gone makes every deploy wait out the full timeout and
+# then report failure - AFTER the new version is already up and serving. The stack
+# is fine and the pipeline is red, which is the hardest kind of failure to read.
+log "Waiting for the API to report healthy"
 deadline=$(( $(date +%s) + HEALTH_TIMEOUT ))
-for container in a2matex-kafka a2matex-app a2matex-cron a2matex-consumer; do
+for container in a2matex-new-app; do
   while :; do
     status="$(docker inspect --format '{{.State.Health.Status}}' "$container" 2>/dev/null || echo missing)"
     if [ "$status" = "healthy" ]; then
@@ -110,7 +114,7 @@ for container in a2matex-kafka a2matex-app a2matex-cron a2matex-consumer; do
     if [ "$(date +%s)" -ge "$deadline" ]; then
       echo "${container} did not become healthy within ${HEALTH_TIMEOUT}s (status: ${status})." >&2
       compose ps
-      docker logs --tail 50 a2matex-migrate 2>&1 || true
+      docker logs --tail 50 a2matex-new-migrate 2>&1 || true
       docker logs --tail 50 "$container" 2>&1 || true
       exit 1
     fi
@@ -127,7 +131,7 @@ if [ -d /etc/google-cloud-ops-agent ]; then
   log "Refreshing Ops Agent log path"
   {
     rendered="$(mktemp)"
-    log_path="$(docker inspect --format '{{.LogPath}}' a2matex-app)"
+    log_path="$(docker inspect --format '{{.LogPath}}' a2matex-new-app)"
     sed "s|^\( *- \).*CONTAINER_ID.*|\1${log_path}|" \
       "${APP_DIR}/deploy/google-cloud-ops-agent.yaml" >"$rendered"
     if ! sudo -n cmp -s "$rendered" "$OPS_AGENT_CONFIG"; then

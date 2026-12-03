@@ -1,6 +1,7 @@
 import { createZodDto } from 'nestjs-zod';
 import {
   CreateUserInput,
+  CreateUserOutput,
   GetUserDetailOutput,
   GetUserListInput,
   GetUserListOutput,
@@ -11,6 +12,8 @@ import {
 } from './user.model.ts';
 
 export class CreateUserInputDTO extends createZodDto(CreateUserInput) {}
+
+export class CreateUserOutputDTO extends createZodDto(CreateUserOutput) {}
 
 export class UserIdParamDTO extends createZodDto(UserIdParam) {}
 

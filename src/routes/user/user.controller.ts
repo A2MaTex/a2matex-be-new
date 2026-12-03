@@ -6,6 +6,7 @@ import { ActiveUser } from '../../shared/decorators/active-user.decorator.ts';
 import { MessageResDTO } from '../../shared/dtos/response.dto.ts';
 import {
   CreateUserInputDTO,
+  CreateUserOutputDTO,
   GetUserDetailOutputDTO,
   GetUserListInputDTO,
   GetUserListOutputDTO,
@@ -29,6 +30,7 @@ export class UserController {
   constructor(@Inject(UserService) private readonly userService: UserService) {}
 
   @Post()
+  @ZodResponse({ type: CreateUserOutputDTO })
   create(@ActiveOrganization() organizationId: string, @Body() body: CreateUserInputDTO) {
     return this.userService.create(organizationId, body);
   }

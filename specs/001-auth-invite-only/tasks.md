@@ -262,6 +262,29 @@ Vì vậy mỗi phase thêm route đều **kết thúc bằng** một task chạ
 
 ---
 
+## ⚠️ Bộ kiểm thử e2e đã bị gỡ khỏi repo (2026-12-03)
+
+Mục trạng thái bên dưới ghi **37/37 bài e2e xanh**. Điều đó **đã đúng tại thời điểm viết**,
+nhưng chủ repo quyết định không đưa tệp test lên, nên 7 tệp e2e cộng thư mục tiện ích đã bị
+**xoá hẳn**, và `vitest.config.e2e.ts` được hoàn nguyên về bản gốc. Repo hiện chỉ còn
+`test/app.e2e-spec.ts` (bài kiểm tra sức khoẻ có sẵn từ commit nền).
+
+Giữ lại mục bên dưới nguyên văn vì nó là **bản ghi điều đã xảy ra**: bộ kiểm thử đó đã chạy
+thật trên PostgreSQL và Redis, và chính nó phát hiện 6 lỗi mà type-check, lint và build đều
+để lọt (xem mục "Sáu lỗi chỉ lộ ra khi chạy thật").
+
+**Cái giá phải trả, nói thẳng**: ba hành vi dưới đây giờ không còn gì bảo vệ, và chúng là
+loại không kiểm được bằng unit test vì bản giả lập luôn xanh kể cả khi lỗi tồn tại —
+
+- hai yêu cầu tạo tài khoản song song (chứng minh unique index trên biểu thức thật sự tồn tại)
+- hai lần đăng nhập social song song (bên thua cuộc đua vẫn phải có phiên hợp lệ)
+- ghi đè mã OTP giữa hai Organization
+
+Cộng với bài hồi quy cho lỗi OTP khác hoa thường — lỗi đã được chứng minh là đỏ khi gỡ bản
+vá. Lần sau ai sửa vào những chỗ đó sẽ không có gì báo động.
+
+---
+
 ## Trạng thái thực thi (cập nhật 2026-12-02)
 
 **93/93 task xong. Đã chạy thật trên PostgreSQL + Redis.**
