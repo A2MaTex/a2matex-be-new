@@ -5,13 +5,19 @@
 # the host that "Verify deploy target" reads before anything is written. Pointing
 # VPS_HOST somewhere else is no longer enough to deploy there.
 #
-# The trigger stays manual on purpose. The guard above is written but not yet
-# proven against a real machine; until that test has been run once and recorded
-# in docs/deployment-runbook.md, every deploy should have a person watching it.
-# Restoring the push trigger is the last step of the deploy feature, not the first.
+# Pushing to main deploys. Note what that means for the guard: the check lives in
+# this file, so the workflow that runs is the one on the branch being dispatched.
+# A branch still carrying an older copy of this file runs with no check at all --
+# that happened once during setup, see the runbook's first-deploy notes.
+#
+# The guard has been seen to ACCEPT the right host. It has never been seen to
+# REFUSE a wrong one: that test (runbook 8.2) was skipped. Treat an unexpected
+# green on a host you did not intend as unproven, not as evidence.
 name: Deploy
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       image_tag:

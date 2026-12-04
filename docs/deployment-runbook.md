@@ -591,12 +591,65 @@ Làm một lần, theo thứ tự. Chi tiết ở [`quickstart.md`](../specs/002
 
 | # | Phép kiểm | Đạt khi | Đã chạy |
 | --- | --- | --- | --- |
-| 8.1 | HTTPS + chứng chỉ | Chứng chỉ hợp lệ; HTTP được chuyển hướng | ☐ |
-| 8.2 | **Từ chối máy sai** | Trỏ `VPS_HOST` về máy khác → dừng ở bước 1, **không phiên SSH mới nào** trên máy đó | ☐ |
+| 8.1 | HTTPS + chứng chỉ | Chứng chỉ hợp lệ; HTTP được chuyển hướng | ✅ 2026-12-04 — 200, HTTP 308 → HTTPS |
+| 8.2 | **Từ chối máy sai** | Trỏ `VPS_HOST` về máy khác → dừng ở bước 1, **không phiên SSH mới nào** trên máy đó | ❌ **BỎ QUA** 2026-12-04 |
 | 8.3 | Bề mặt mạng | Quét cổng từ ngoài chỉ thấy 80, 443, 22. **5432 đóng** | ☐ |
 | 8.4 | **Địa chỉ thật qua proxy** | Sai mật khẩu nhiều lần từ 2 địa chỉ → địa chỉ thứ hai **không bị phạt** | ☐ |
 | 8.5 | Quay lui | Dưới 5 phút, **không dựng lại ảnh** | ☐ |
 | 8.6 | Log tập trung | Tìm thấy lỗi ở Cloud Logging trong 2 phút, **không SSH** | ☐ |
+
+### Lần triển khai đầu — 2026-12-04
+
+Ảnh `sha-58534b2`, chạy tay từ nhánh `deploy`.
+
+| Kiểm | Kết quả |
+| --- | --- |
+| `Verify deploy target` | ✅ qua trên máy thật |
+| Đổi cấu trúc dữ liệu | ✅ sau khi sửa mật khẩu role (xem dưới) |
+| Bước sinh quyền ở lần đầu | ✅ in ra `Skipped: no admin role with an assigned user...` rồi thoát 0, đúng FR-038 |
+| Dịch vụ chạy | 3 — `a2matex-new-caddy`, `a2matex-new-app` (healthy), `a2matex-new-redis` (healthy) |
+| HTTPS + chứng chỉ | ✅ 200, chứng chỉ hợp lệ; HTTP 308 → HTTPS |
+| Khởi tạo dữ liệu | `Org=1 · Role=2 · User=1 · Permission=14` |
+| Đăng nhập quản trị | ✅ 200, trả token |
+| Route có gác quyền | ✅ `GET /api/v1/admin/users` → 200 có token, 401 không token |
+
+**Hai sự cố trong lần đầu, cả hai đều đáng ghi lại:**
+
+**1. Mật khẩu role không khớp `DATABASE_URL`** → Prisma `P1000`. Deploy dừng **an toàn**: log ghi
+"Migration failed. The previous app version is still running; nothing was replaced", và script
+khôi phục lại ghim ảnh cũ — đúng FR-018. Sửa bằng `ALTER ROLE a2matex PASSWORD ...` lấy giá trị
+đọc thẳng từ `.env.production` trên máy, thay vì sửa file rồi chép lại.
+
+> Khi tạo role ở mục 1.8.3, **đừng gõ lại mật khẩu bằng tay**. Đọc nó từ chính
+> `.env.production` để không có cơ hội lệch.
+
+**2. ⚠️ Cơ chế chặn deploy nhầm nằm theo TỪNG NHÁNH.**
+
+Một lần chạy nhầm từ nhánh `main` — lúc đó `main` còn là commit gốc — đã dùng **bản workflow cũ**:
+không có bước `Verify deploy target`, và `APP_DIR=/opt/a2matex`.
+
+Workflow chạy từ nhánh nào thì dùng bản workflow **của nhánh đó**. Ô chọn nhánh trong giao diện
+không hề cảnh báo điều này. Lần đó không hỏng gì, nhưng **nhờ may**: `rsync` không tạo được
+`/opt/a2matex` vì `/opt` thuộc `root` và user `deploy` không có quyền ghi ở đó. Nếu thư mục ấy
+tình cờ tồn tại, workflow cũ đã ghi đè vào đó.
+
+Hệ quả: **hợp nhất bản vá vào nhánh mặc định sớm**, đừng để nhánh nào còn mang workflow chưa có
+bước kiểm. Spec 002 không lường trước điều này — nó chỉ lộ ra khi chạy thật.
+
+> ### ❌ 8.2 chưa từng chạy — quyết định của chủ repo, 2026-12-04
+>
+> Cơ chế chặn deploy nhầm đã được thấy **cho qua đúng máy** (lần triển khai đầu). Nó **chưa
+> bao giờ được thấy chặn một máy sai**. Hai điều đó không thay thế nhau: một phép kiểm luôn
+> trả "cho qua" cũng sẽ cho qua lần triển khai đầu y như vậy.
+>
+> Điều này quan trọng hơn bình thường vì trigger `push` đã bật. Từ giờ việc triển khai xảy ra
+> **không có ai ngồi xem**, trong khi lớp bảo vệ duy nhất chống đích sai mới chỉ được chứng
+> minh một nửa.
+>
+> Chạy bù lúc nào cũng được, mất 2 phút: đổi secret `VPS_HOST` sang `192.0.2.1` (dải dành
+> riêng cho tài liệu, chắc chắn không có máy nào), chạy workflow tay, xem nó có dừng ở
+> `Verify deploy target` không, rồi trả secret về. **Không** trỏ về máy của `a2matex-be` để
+> thử — phép thử này tồn tại chính vì ta chưa chắc bước kiểm đúng.
 
 > **8.2 là phép kiểm quan trọng nhất của cả hệ thống** — và là phép kiểm duy nhất chứng minh
 > cơ chế bảo vệ thật sự hoạt động chứ không chỉ tồn tại trong cấu hình.
