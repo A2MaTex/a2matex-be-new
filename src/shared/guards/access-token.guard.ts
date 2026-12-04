@@ -13,6 +13,7 @@ import type { CacheProvider } from '../infrastructure/cache/cache.interface.ts';
 import { AccountBlockedException, UnauthorizedAccessException } from '../errors/auth.error.js';
 import { SKIP_PERMISSION_CHECK_KEY } from '../decorators/auth.decorator.ts';
 import {
+  REQUEST_ORGANIZATION_KEY,
   REQUEST_ROLE_PERMISSIONS,
   REQUEST_USER_KEY,
   AuthCookieName,
@@ -42,6 +43,7 @@ type AuthRequest = Request & {
   };
   [REQUEST_USER_KEY]?: AccessTokenPayload;
   [REQUEST_ROLE_PERMISSIONS]?: RolePermissionPayload;
+  [REQUEST_ORGANIZATION_KEY]?: string;
 };
 
 @Injectable()
@@ -65,7 +67,10 @@ export class AccessTokenGuard implements CanActivate {
     const logContext = this.requestLogs.current;
     if (logContext && !logContext.finalized) logContext.userId = decodedAccessToken.userId;
 
-    const roleIds = await this.validateUserSession(decodedAccessToken);
+    const { roleIds, organizationId } = await this.validateUserSession(decodedAccessToken);
+    // Every admin query anchors to this (FR-047). Costs no extra round trip: the column
+    // rides along in the query the guard already runs on each request.
+    request[REQUEST_ORGANIZATION_KEY] = organizationId;
     if (this.shouldSkipPermissionCheck(context)) {
       return true;
     }
@@ -83,7 +88,10 @@ export class AccessTokenGuard implements CanActivate {
     );
   }
 
-  private async validateUserSession({ userId, deviceId }: AccessTokenPayload): Promise<string[]> {
+  private async validateUserSession({
+    userId,
+    deviceId,
+  }: AccessTokenPayload): Promise<{ roleIds: string[]; organizationId: string }> {
     const user = await this.prismaService.user.findFirst({
       where: {
         id: userId,
@@ -100,6 +108,7 @@ export class AccessTokenGuard implements CanActivate {
       },
       select: {
         status: true,
+        organizationId: true,
         userRoles: {
           where: {
             deletedAt: null,
@@ -136,7 +145,10 @@ export class AccessTokenGuard implements CanActivate {
       throw UnauthorizedAccessException;
     }
 
-    return user.userRoles.map(({ roleId }) => roleId);
+    return {
+      roleIds: user.userRoles.map(({ roleId }) => roleId),
+      organizationId: user.organizationId,
+    };
   }
 
   private async extractAndValidateToken(request: AuthRequest): Promise<AccessTokenPayload> {

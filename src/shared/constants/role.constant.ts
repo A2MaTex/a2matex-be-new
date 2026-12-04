@@ -1,6 +1,6 @@
 export const RoleName = {
   Admin: 'ADMIN',
-  Customer: 'CUSTOMER',
+  Tester: 'TESTER',
 } as const;
 
 export const HTTPMethod = {

@@ -8,9 +8,31 @@ datasource db {
   provider = "postgresql"
 }
 
+/// Owns accounts and every testing asset. Exactly one ACTIVE row today, but a real entity
+/// because email and username uniqueness anchor to it — adding the column to an empty
+/// table is free, adding it to one holding real data is not.
+model Organization {
+  id                String             @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  name              String             @db.VarChar(255)
+  /// Stable identifier for the future org-selection mechanism (subdomains).
+  /// Unused in feature 001.
+  slug              String             @unique(map: "Organization_slug_idx", where: raw("(\"deletedAt\" IS NULL)")) @db.VarChar(100)
+  status            OrganizationStatus @default(ACTIVE)
+  createdAt         DateTime           @default(now()) @db.Timestamptz(6)
+  updatedAt         DateTime?          @db.Timestamptz(6)
+  deletedAt         DateTime?          @db.Timestamptz(6)
+  identities        UserIdentity[]
+  users             User[]
+  verificationCodes VerificationCode[]
+}
+
 /// This model contains an expression index which requires additional setup for migrations. Visit https://pris.ly/d/expression-indexes for more info.
+///
+/// Email and username uniqueness cannot be declared here: both are unique indexes on the
+/// expression `lower(...)` scoped to the organization, hand-written in the migration SQL.
 model User {
   id                 String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  organizationId     String        @db.Uuid
   username           String        @db.VarChar(255)
   email              String
   password           String?       @db.VarChar(255)
@@ -19,6 +41,7 @@ model User {
   updatedAt          DateTime?     @db.Timestamptz(6)
   deletedAt          DateTime?     @db.Timestamptz(6)
   auditHistory       Json          @default("[]")
+  organization       Organization  @relation(fields: [organizationId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   device             Device[]
   createdPermissions Permission[]  @relation("PermissionCreatedBy")
   deletedPermissions Permission[]  @relation("PermissionDeletedBy")
@@ -66,6 +89,10 @@ model Profile {
 /// (provider, providerUserId) is what identifies a returning user, not the email.
 model UserIdentity {
   id             String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Denormalised from User.organizationId on purpose: the unique constraint must be held
+  /// by the database, because that is what serialises two concurrent social logins. An
+  /// application-level check cannot do that.
+  organizationId String        @db.Uuid
   provider       OAuthProvider
   providerUserId String        @db.VarChar(255)
   userId         String        @db.Uuid
@@ -74,23 +101,33 @@ model UserIdentity {
   email          String?
   createdAt      DateTime      @default(now()) @db.Timestamptz(6)
   updatedAt      DateTime?     @db.Timestamptz(6)
+  organization   Organization  @relation(fields: [organizationId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   user           User          @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
-  @@unique([provider, providerUserId], map: "UserIdentity_provider_providerUserId_idx")
+  /// One provider account points at one system account, within an organization.
+  @@unique([organizationId, provider, providerUserId], map: "UserIdentity_organizationId_provider_providerUserId_idx")
+  /// One link per provider per account. Scope unchanged.
   @@unique([userId, provider], map: "UserIdentity_userId_provider_idx")
 }
 
 model VerificationCode {
-  id        String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  email     String               @db.VarChar(500)
-  code      String               @db.VarChar(50)
-  type      VerificationCodeType
-  expiresAt DateTime             @db.Timestamptz(6)
-  createdAt DateTime             @default(now()) @db.Timestamptz(6)
-  updatedAt DateTime?            @db.Timestamptz(6)
-  deletedAt DateTime?            @db.Timestamptz(6)
+  id             String               @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  /// Required: creating a code upserts on the unique key below. Without this column two
+  /// accounts in different organizations sharing an email overwrite each other's code.
+  organizationId String               @db.Uuid
+  email          String               @db.VarChar(500)
+  code           String               @db.VarChar(50)
+  type           VerificationCodeType
+  /// Failed attempts. In the database rather than Redis because the counter must live and
+  /// die with the code, and destroying it on overflow must be atomic with counting.
+  failedAttempts Int                  @default(0)
+  expiresAt      DateTime             @db.Timestamptz(6)
+  createdAt      DateTime             @default(now()) @db.Timestamptz(6)
+  updatedAt      DateTime?            @db.Timestamptz(6)
+  deletedAt      DateTime?            @db.Timestamptz(6)
+  organization   Organization         @relation(fields: [organizationId], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
-  @@unique([email, type], map: "VerificationCode_email_type_idx", where: raw("(\"deletedAt\" IS NULL)"))
+  @@unique([organizationId, email, type], map: "VerificationCode_organizationId_email_type_idx", where: raw("(\"deletedAt\" IS NULL)"))
 }
 
 model Device {
@@ -187,6 +224,11 @@ model UserRole {
 enum OAuthProvider {
   GOOGLE
   GITHUB
+}
+
+enum OrganizationStatus {
+  ACTIVE
+  INACTIVE
 }
 
 enum UserStatus {

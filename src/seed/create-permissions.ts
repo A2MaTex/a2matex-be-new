@@ -159,15 +159,28 @@ function getRoutes() {
   return [...routeMap.values()];
 }
 
+/**
+ * Returns `null` when the system has not been seeded yet, instead of throwing.
+ *
+ * The deploy script calls this job on every deploy, and the first one runs against a
+ * database that has only just been migrated: no admin role, and no user holding it.
+ * Throwing there fails the very first deploy with "no record found", which points at
+ * nothing. Returning null lets the caller skip and say why.
+ */
 async function getAdminSeedContext(prisma: PrismaService) {
-  const adminRole = await prisma.role.findFirstOrThrow({
+  const adminRole = await prisma.role.findFirst({
     where: {
       name: RoleName.Admin,
       deletedAt: null,
     },
   });
+  if (!adminRole) {
+    return null;
+  }
 
-  const adminUserRole = await prisma.userRole.findFirstOrThrow({
+  // Permission rows are attributed to a real user, so an admin role with nobody in
+  // it is just as unusable as no role at all.
+  const adminUserRole = await prisma.userRole.findFirst({
     where: {
       roleId: adminRole.id,
       deletedAt: null,
@@ -179,6 +192,9 @@ async function getAdminSeedContext(prisma: PrismaService) {
       userId: true,
     },
   });
+  if (!adminUserRole) {
+    return null;
+  }
 
   return {
     adminRoleId: adminRole.id,
@@ -260,6 +276,58 @@ async function syncPermissions(
   }
 }
 
+/**
+ * Routes every signed-in role must reach: not admin powers, but the things a user does to
+ * their own account.
+ *
+ * This list has to be explicit. `syncAdminPermissions` only grants ADMIN, so without it a
+ * TESTER can sign in but can neither log out nor change their password — the guard 403s
+ * because their role has no permission row matching the route.
+ *
+ * Public routes (`@IsPublic()`) do not belong here: the guard lets them through before the
+ * permission check, so their rows are never consulted.
+ */
+const SELF_SERVICE_ROUTES = [
+  { method: HTTPMethod.POST, path: 'auth/logout' },
+  { method: HTTPMethod.PUT, path: 'auth/password' },
+] as const;
+
+async function syncSelfServicePermissions(prisma: PrismaService, roleName: string) {
+  const role = await prisma.role.findFirst({
+    where: { name: roleName, deletedAt: null },
+    select: { id: true },
+  });
+  if (!role) {
+    console.warn(`Role ${roleName} not found, skipped self-service permissions`);
+    return;
+  }
+
+  const permissions = await prisma.permission.findMany({
+    where: {
+      deletedAt: null,
+      scope: null,
+      OR: SELF_SERVICE_ROUTES.map((route) => ({
+        method: route.method,
+        path: normalizePath(route.path),
+      })),
+    },
+    select: { id: true },
+  });
+
+  if (permissions.length !== SELF_SERVICE_ROUTES.length) {
+    throw new Error(
+      `Expected ${SELF_SERVICE_ROUTES.length} self-service permissions, found ${permissions.length}. ` +
+        'A route was renamed or removed; update SELF_SERVICE_ROUTES.',
+    );
+  }
+
+  const result = await prisma.rolePermission.createMany({
+    data: permissions.map((permission) => ({ roleId: role.id, permissionId: permission.id })),
+    skipDuplicates: true,
+  });
+  console.log(`Assigned self-service permissions to ${roleName} role:`, result.count);
+}
+
 async function syncAdminPermissions(prisma: PrismaService, adminRoleId: string) {
   const permissions = await prisma.permission.findMany({
     where: {
@@ -332,11 +400,23 @@ async function bootstrap() {
   const prisma = new PrismaService();
 
   try {
-    const routes = getRoutes();
-    const { adminRoleId, auditUserId } = await getAdminSeedContext(prisma);
+    const context = await getAdminSeedContext(prisma);
+    if (!context) {
+      // Said out loud on purpose. Skipping quietly would leave the deploy green
+      // while every route denies every caller - including the admin - with nothing
+      // anywhere pointing at the cause.
+      console.warn(
+        'Skipped: no admin role with an assigned user, so there is nobody to attribute ' +
+          'permission rows to. This is expected on a first deploy. Run `npm run seed:roles` ' +
+          'once, then run this command by hand; later deploys pick it up automatically.',
+      );
+      return;
+    }
 
-    await syncPermissions(prisma, routes, auditUserId);
-    await syncAdminPermissions(prisma, adminRoleId);
+    const routes = getRoutes();
+    await syncPermissions(prisma, routes, context.auditUserId);
+    await syncAdminPermissions(prisma, context.adminRoleId);
+    await syncSelfServicePermissions(prisma, RoleName.Tester);
     await clearRolePermissionCache();
   } finally {
     await prisma.$disconnect();

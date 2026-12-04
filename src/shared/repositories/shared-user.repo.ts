@@ -29,22 +29,41 @@ export class SharedUserRepository {
     });
   }
 
-  async hasActiveCustomer(customerId: string): Promise<boolean> {
-    const customer = await this.prisma.user.findFirst({
+  async hasActiveTester(userId: string): Promise<boolean> {
+    const tester = await this.prisma.user.findFirst({
       where: {
-        id: customerId,
+        id: userId,
         status: UserStatus.ACTIVE,
         deletedAt: null,
         userRoles: {
           some: {
             deletedAt: null,
-            role: { name: RoleName.Customer, status: RoleStatus.ACTIVE, deletedAt: null },
+            role: { name: RoleName.Tester, status: RoleStatus.ACTIVE, deletedAt: null },
           },
         },
       },
       select: { id: true },
     });
-    return customer !== null;
+    return tester !== null;
+  }
+
+  /**
+   * Drops every refresh token and deactivates the session record. Used when an admin
+   * revokes access (FR-031) and when a password is reset through OTP or by an admin
+   * (FR-053).
+   *
+   * a2matex-be had no equivalent: it could only delete one refresh token at a time, by id
+   * or by token string.
+   */
+  async invalidateAllSessions(userId: string): Promise<void> {
+    await this.prisma.refreshToken.deleteMany({
+      where: { userId },
+    });
+
+    await this.prisma.device.updateMany({
+      where: { userId, deletedAt: null },
+      data: { isActive: false, updatedAt: new Date() },
+    });
   }
 
   async findOneAdmin(): Promise<string | null> {
@@ -101,7 +120,9 @@ export class SharedUserRepository {
                 },
               },
             },
-            take: 1,
+            // No `take: 1`. FR-050 says one system role per account, but only the
+            // application enforces that — no data constraint can. So load them all and
+            // handle drift explicitly instead of taking an arbitrary first row.
           },
         },
       })
@@ -110,19 +131,31 @@ export class SharedUserRepository {
           return null;
         }
 
-        const userRole = user.userRoles[0];
-        if (!userRole) {
+        const userRoles = user.userRoles;
+        if (userRoles.length === 0) {
           return null;
         }
 
-        const { rolePermissions, ...roleData } = userRole.role;
         const { userRoles: _userRoles, ...userData } = user;
+        const [primaryRole] = userRoles;
+        const { rolePermissions, ...roleData } = primaryRole.role;
+        let permissions = rolePermissions.map(({ permission }) => permission as PermissionType);
+
+        if (userRoles.length > 1) {
+          // Data drifted from the one-role invariant. Take the safest reading: effective
+          // permissions are the intersection, not the union. A union would silently
+          // escalate an account nobody meant to escalate.
+          const sharedPermissionIds = userRoles
+            .map((userRole) => new Set(userRole.role.rolePermissions.map((rp) => rp.permissionId)))
+            .reduce((acc, ids) => new Set([...acc].filter((id) => ids.has(id))));
+          permissions = permissions.filter((permission) => sharedPermissionIds.has(permission.id));
+        }
 
         return {
           ...userData,
           role: {
             ...roleData,
-            permissions: rolePermissions.map(({ permission }) => permission as PermissionType),
+            permissions,
           } as RoleType & { permissions: PermissionType[] },
         };
       });

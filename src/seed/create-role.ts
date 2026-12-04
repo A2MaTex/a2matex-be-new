@@ -1,8 +1,8 @@
-import '../shared/config.ts';
+import envConfig from '../shared/config.ts';
 import { HashingService } from '../shared/services/hashing.service.ts';
 import { PrismaService } from '../shared/services/prisma.service.ts';
 import { RoleName } from '../shared/constants/role.constant.ts';
-import { RoleStatus, UserStatus } from '../shared/constants/auth.constant.ts';
+import { OrganizationStatus, RoleStatus, UserStatus } from '../shared/constants/auth.constant.ts';
 
 const prisma = new PrismaService();
 const hashingService = new HashingService();
@@ -14,8 +14,8 @@ const seedRoles = [
     description: 'Admin role',
   },
   {
-    name: RoleName.Customer,
-    description: 'Customer role',
+    name: RoleName.Tester,
+    description: 'Tester role',
   },
 ];
 
@@ -27,21 +27,59 @@ function getRequiredEnv(key: string) {
   return value;
 }
 
-async function findOrCreateAdminUser() {
+/**
+ * Must run before the admin is created: every account belongs to an organization, so
+ * skipping this breaks the seed on its first run against an empty database.
+ */
+async function findOrCreateOrganization() {
+  const name = envConfig.ORGANIZATION_NAME;
+  const slug = envConfig.ORGANIZATION_SLUG;
+
+  // Look up by status, not by slug. The migration already inserts a default row; looking
+  // up by slug would make an operator who sets a different ORGANIZATION_SLUG miss it and
+  // create a second one — and two active organizations make
+  // `getSingleActiveOrganizationId` throw, taking every sign-in door down with a 503.
+  const active = await prisma.organization.findMany({
+    where: { status: OrganizationStatus.ACTIVE, deletedAt: null },
+    take: 2,
+  });
+
+  if (active.length > 1) {
+    throw new Error(
+      `Found ${active.length} active organizations. Feature 001 assumes exactly one; ` +
+        'deactivate the extras before seeding or every sign-in flow will answer 503.',
+    );
+  }
+
+  if (active.length === 1) {
+    // Rename the bootstrap organization to the configured values instead of adding one.
+    return prisma.organization.update({
+      where: { id: active[0].id },
+      data: { name, slug, updatedAt: new Date() },
+    });
+  }
+
+  return prisma.organization.create({
+    data: { name, slug, status: OrganizationStatus.ACTIVE },
+  });
+}
+
+async function findOrCreateAdminUser(organizationId: string) {
   const username = getRequiredEnv('ADMIN_USERNAME');
   const email = getRequiredEnv('ADMIN_EMAIL');
   const password = getRequiredEnv('ADMIN_PASSWORD');
   const hashedPassword = await hashingService.hash(password);
 
-  const existingAdminUser = await prisma.user.findFirst({
-    where: {
-      email: {
-        equals: email,
-        mode: 'insensitive',
-      },
-      deletedAt: null,
-    },
-  });
+  // Raw query rather than Prisma's `mode: 'insensitive'`, which compiles to ILIKE and
+  // treats `%`/`_` in the argument as wildcards — `a_b@cty.com` could match a different
+  // account.
+  const [existingAdminUser] = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "User"
+    WHERE "organizationId" = ${organizationId}::uuid
+      AND lower(email) = lower(${email})
+      AND "deletedAt" IS NULL
+    LIMIT 1
+  `;
 
   if (existingAdminUser) {
     return prisma.user.update({
@@ -59,6 +97,7 @@ async function findOrCreateAdminUser() {
 
   return prisma.user.create({
     data: {
+      organizationId,
       username,
       email,
       password: hashedPassword,
@@ -181,20 +220,24 @@ async function assignAdminRole(adminUserId: string) {
 }
 
 async function main() {
-  const adminUser = await findOrCreateAdminUser();
+  // Required order: organization -> admin -> roles -> role assignment.
+  const organization = await findOrCreateOrganization();
+  const adminUser = await findOrCreateAdminUser(organization.id);
   const adminProfileAction = await upsertAdminProfile(adminUser);
   const roleResult = await upsertRoles(adminUser.id);
   await assignAdminRole(adminUser.id);
 
   return {
     ...roleResult,
+    organization,
     adminUser,
     adminProfileAction,
   };
 }
 
 main()
-  .then(({ adminUser, adminProfileAction, createdRoleCount, updatedRoleCount }) => {
+  .then(({ organization, adminUser, adminProfileAction, createdRoleCount, updatedRoleCount }) => {
+    console.log(`Seeded organization: ${organization.name} (${organization.slug})`);
     console.log(`Created ${createdRoleCount} roles`);
     console.log(`Updated ${updatedRoleCount} roles`);
     console.log(`Seeded admin user: ${adminUser.email}`);

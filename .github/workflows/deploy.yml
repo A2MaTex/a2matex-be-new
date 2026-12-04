@@ -1,13 +1,23 @@
 # Build the image, push it to GHCR, then deploy it to the VPS over SSH.
 # Re-run with an existing image tag to roll back.
 #
-# The push-to-staging trigger is deliberately removed: this repo was branched from
-# a2matex-be and still carries its deploy target (APP_DIR, VPS_* secrets, which are
-# inherited if they are org-level). Deploying would rsync --delete over the live
-# backend. Restore the trigger only after this repo points at its own VPS.
+# The deploy target is now this repo's own: APP_DIR below, plus a marker file on
+# the host that "Verify deploy target" reads before anything is written. Pointing
+# VPS_HOST somewhere else is no longer enough to deploy there.
+#
+# Pushing to main deploys. Note what that means for the guard: the check lives in
+# this file, so the workflow that runs is the one on the branch being dispatched.
+# A branch still carrying an older copy of this file runs with no check at all --
+# that happened once during setup, see the runbook's first-deploy notes.
+#
+# The guard has been seen to ACCEPT the right host. It has never been seen to
+# REFUSE a wrong one: that test (runbook 8.2) was skipped. Treat an unexpected
+# green on a host you did not intend as unproven, not as evidence.
 name: Deploy
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       image_tag:
@@ -21,7 +31,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  APP_DIR: /opt/a2matex
+  # This repo's own install directory. It must never be a2matex-be's /opt/a2matex:
+  # the deploy below rsyncs with --delete into it. Keep in sync with the default
+  # in deploy/vps-deploy.sh.
+  APP_DIR: /opt/a2matex-be-new
 
 jobs:
   build:
@@ -118,12 +131,67 @@ jobs:
           chmod 600 ~/.ssh/deploy_key
           ssh-keyscan -p "$VPS_PORT" -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
 
+      # THIS STEP MUST STAY AHEAD OF THE rsync BELOW.
+      #
+      # The rsync is the first write of the whole deploy, and it carries --delete.
+      # A check placed after it is a check placed after the damage, which is why
+      # this cannot live inside vps-deploy.sh: that script only runs once the files
+      # have already been overwritten.
+      #
+      # The marker is not a secret. It defends against a wrong target, not against
+      # an attacker. a2matex-be's host does not have the file and never will, so an
+      # unprepared host fails closed.
+      - name: Verify deploy target
+        env:
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
+          VPS_TARGET_ID: ${{ secrets.VPS_TARGET_ID }}
+        run: |
+          marker="$APP_DIR/.deploy-target"
+
+          if [ -z "${VPS_TARGET_ID:-}" ]; then
+            echo "::error::VPS_TARGET_ID is not set. Declare it at REPOSITORY scope" \
+                 "(an org-level VPS_HOST may still be pointing at another machine)."
+            exit 1
+          fi
+
+          # Read-only. BatchMode keeps a prompt from hanging the job.
+          if ! actual="$(ssh -i ~/.ssh/deploy_key -p "$VPS_PORT" -o BatchMode=yes \
+                           -o ConnectTimeout=15 "$VPS_USER@$VPS_HOST" \
+                           "cat -- '$marker'" 2>/dev/null)"; then
+            echo "::error::Could not read $marker on the target host. Either the host is" \
+                 "unreachable, or it is not provisioned for this repo. Nothing was written."
+            exit 1
+          fi
+
+          # Values are compared whitespace-insensitively: a trailing newline from
+          # the editor that created the file is not a mismatch.
+          if [ "$(printf '%s' "$actual" | tr -d '[:space:]')" \
+             != "$(printf '%s' "$VPS_TARGET_ID" | tr -d '[:space:]')" ]; then
+            echo "::error::Marker at $marker does not match VPS_TARGET_ID. Refusing to" \
+                 "deploy. Nothing was written to the target host."
+            exit 1
+          fi
+
+          echo "Target verified: $APP_DIR on the configured host."
+
       - name: Copy deploy files to VPS
         env:
           VPS_USER: ${{ secrets.VPS_USER }}
           VPS_HOST: ${{ secrets.VPS_HOST }}
           VPS_PORT: ${{ secrets.VPS_PORT || '22' }}
         run: |
+          # APP_DIR is interpolated into the destination: an empty value would make
+          # this "host:/deploy/" and point --delete at the filesystem root.
+          if [ -z "${APP_DIR:-}" ]; then
+            echo "::error::APP_DIR is empty. Refusing to rsync --delete."
+            exit 1
+          fi
+
+          # --delete only removes files inside the destination directory, so its
+          # blast radius is $APP_DIR/deploy/ and nothing above it. That holds only
+          # as long as the trailing slash on the destination stays.
           rsync -az --delete \
             -e "ssh -i ~/.ssh/deploy_key -p $VPS_PORT" \
             deploy/ "$VPS_USER@$VPS_HOST:$APP_DIR/deploy/"

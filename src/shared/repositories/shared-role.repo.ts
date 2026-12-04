@@ -5,7 +5,7 @@ import { RoleType } from '../../entities/role.schema.ts';
 
 @Injectable()
 export class SharedRoleRepository {
-  private customerRoleId: string | null = null;
+  private testerRoleId: string | null = null;
   private adminRoleId: string | null = null;
 
   constructor(@Inject(PrismaService) private readonly prismaService: PrismaService) {}
@@ -26,13 +26,13 @@ export class SharedRoleRepository {
     return role;
   }
 
-  async getCustomerRoleId() {
-    if (this.customerRoleId) {
-      return this.customerRoleId;
+  async getTesterRoleId() {
+    if (this.testerRoleId) {
+      return this.testerRoleId;
     }
-    const role = await this.getRole(RoleName.Customer);
+    const role = await this.getRole(RoleName.Tester);
 
-    this.customerRoleId = role.id;
+    this.testerRoleId = role.id;
     return role.id;
   }
 

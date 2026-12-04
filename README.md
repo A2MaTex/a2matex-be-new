@@ -2,9 +2,10 @@
 
 Base backend kế thừa từ `a2matex-be`: NestJS 11, Prisma 7 (PostgreSQL), Redis, Zod.
 
-Repo này **chỉ có phần hạ tầng** — không mang theo feature module nào. `src/routes/` chưa
-tồn tại; `AppModule` mới chỉ nạp `SharedModule`. Mọi thứ còn lại là nền để feature đầu tiên
-cắm vào.
+Feature đầu tiên — **xác thực theo lời mời** (`specs/001-auth-invite-only/`) — đã nằm trong
+`src/routes/auth/` và `src/routes/user/`. Không có đăng ký công khai: admin cấp tài khoản theo
+email, người dùng vào bằng email/mật khẩu, Google hoặc GitHub. Mọi thứ còn lại vẫn là nền hạ
+tầng dùng chung.
 
 ## Những gì có sẵn
 
@@ -29,7 +30,7 @@ cp .env.example .env            # rồi điền giá trị
 npm run compose-up              # postgres + redis + kafka + kafka ui
 npm run prisma:generate
 npm run prisma:migrate:deploy
-npm run seed:roles
+npm run seed:roles               # tạo Organization khởi đầu + 2 vai trò + admin đầu tiên
 npm run seed:permissions
 npm run start:dev               # API trên PORT (9999)
 npm run start:cron:dev          # cron trên CRON_PORT (9998), terminal thứ hai
@@ -47,7 +48,11 @@ Swagger UI ở `/api/v1/docs`, bản JSON ở `/api/v1/docs-json`.
 2. Thêm model vào `prisma/schema.prisma`, rồi `npm run prisma:migrate:create`.
 3. Khai báo module trong mảng `imports` của `src/app.module.ts`.
 4. Chạy `npm run seed:permissions` để sinh Permission row cho route mới — guard từ chối
-   mọi route chưa có Permission tương ứng.
+   mọi route chưa có Permission tương ứng. Chạy **sau khi** route đã khai báo xong, và nhớ
+   xoá cache role-permission, nếu không mọi route mới trả 403 cho tất cả kể cả admin.
+
+> Tên module quyền lấy từ **đường dẫn route**, không phải tên thư mục: `@Controller('admin/users')`
+> trong `src/routes/user/` seed vào module `ADMIN`.
 
 Service dùng chung cho nhiều feature thì đặt trong `src/shared/` và đăng ký ở
 `sharedServices` trong `src/shared/shared.module.ts`.
